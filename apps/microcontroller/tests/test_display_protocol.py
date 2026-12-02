@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from display_protocol import ProtocolError, read_display  # noqa: E402
+from display_protocol import ProtocolError, pack_pixels, read_display, unpack_pixels  # noqa: E402
 
 
 def build_payload(frames, width=4, height=2, poll=10, brightness=255, header_extra=b""):
@@ -78,6 +78,44 @@ class ReadDisplayTests(unittest.TestCase):
         data[2] = 9
         with self.assertRaises(ProtocolError):
             read_display([bytes(data)])
+
+
+class PackTests(unittest.TestCase):
+    def roundtrip(self, pixels):
+        n = len(pixels)
+        packed = pack_pixels(bytes(pixels), n)
+        out = unpack_pixels(packed, bytearray(n), n)
+        self.assertEqual(list(out), list(pixels))
+        return packed
+
+    def test_flat_frame_shrinks(self):
+        packed = self.roundtrip([3] * 4096)
+        self.assertEqual(len(packed), 34)  # 4096 = 16 runs of 255 + 1 of 16
+
+    def test_runs_longer_than_255_split(self):
+        self.roundtrip([0] * 300 + [1] * 5 + [0] * 300)
+
+    def test_noisy_frame_stays_raw(self):
+        pixels = [i % 7 for i in range(64)]
+        packed = self.roundtrip(pixels)
+        self.assertEqual(len(packed), 64)
+        self.assertEqual(list(packed), pixels)
+
+    def test_mixed_frame(self):
+        pixels = [0] * 100 + [1, 2, 1, 2] + [0] * 100 + [5] * 40
+        packed = self.roundtrip(pixels)
+        self.assertLess(len(packed), len(pixels))
+
+    def test_read_display_pack_matches_unpacked(self):
+        data = build_payload(FRAMES)
+        scratch = bytearray(8)
+        _, frames = read_display([data], pack=True, scratch=scratch)
+        for (_, _, packed), (_, _, expected) in zip(frames, FRAMES):
+            self.assertEqual(list(unpack_pixels(packed, bytearray(8), 8)), expected)
+
+    def test_read_display_pack_allocates_own_scratch(self):
+        _, frames = read_display(chunked(build_payload(FRAMES), 5), pack=True)
+        self.assertEqual(len(frames), 2)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ import adafruit_requests
 import adafruit_connection_manager
 from adafruit_display_text import label
 
-from display_protocol import read_display, ProtocolError
+from display_protocol import read_display, unpack_pixels, ProtocolError
 
 try:
     import bitmaptools
@@ -134,6 +134,12 @@ frame_palette = displayio.Palette(256)
 frame_grid = displayio.TileGrid(frame_bitmap, pixel_shader=frame_palette)
 frame_grid.hidden = True
 
+# One reusable buffer for packing frames as they arrive and unpacking them to
+# show. Claimed up front, while the heap is still in one piece: a fresh 4 KB
+# block per frame is what used to run the board out of memory on longer
+# animations.
+scratch = bytearray(WIDTH * HEIGHT)
+
 status_label = label.Label(
     terminalio.FONT,
     text="",
@@ -157,7 +163,8 @@ def set_status(msg):
 
 def show_frame(frame):
     """Copy a decoded frame into the bitmap and push it to the matrix."""
-    _duration, palette, pixels = frame
+    _duration, palette, packed = frame
+    pixels = unpack_pixels(packed, scratch, WIDTH * HEIGHT)
     display.auto_refresh = False  # update palette + pixels as one visible change
     for i in range(len(palette) // 3):
         j = i * 3
@@ -311,14 +318,14 @@ def fetch_display(etag):
             new_etag = response.headers.get("etag")
 
             # What's on screen lives in frame_bitmap, so the old frame list is
-            # no longer needed. Free it before buffering the new one.
+            # no longer needed. Free it before storing the new one.
             frames = []
             gc.collect()
             # If this attempt fails, the retry must be a full download rather
             # than a 304 that leaves us with nothing to rotate.
             request_headers = {}
 
-            settings, new_frames = read_display(response.iter_content(chunk_size=1024))
+            settings, new_frames = read_display(response.iter_content(chunk_size=1024), pack=True, scratch=scratch)
             print("Received {} frames".format(len(new_frames)))
             return settings, new_frames, new_etag
         except ProtocolError as e:
@@ -358,7 +365,7 @@ def fetch_display(etag):
 set_status("Loading...")
 print("Starting main loop")
 
-frames = []            # list of (duration_sec, palette_bytes, pixels)
+frames = []            # list of (duration_sec, palette_bytes, packed_pixels)
 frame_index = 0
 etag = None
 poll_interval = POLL_INTERVAL
