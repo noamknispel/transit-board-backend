@@ -60,6 +60,11 @@ MAX_FAILURES = 3
 # Consecutive failed WiFi reconnects (each already resets the ESP32) before
 # rebooting the whole board.
 MAX_RECONNECT_FAILURES = 5
+# A download blocks the main loop for a few seconds, which would freeze a scrolling
+# animation mid-way. Frames shorter than this are animation steps, so a due poll
+# waits for a longer (held) frame, but never more than POLL_MAX_DEFER seconds.
+ANIMATION_FRAME_SEC = 1.0
+POLL_MAX_DEFER = 8
 
 # Display dimensions (must match the backend's DISPLAY_WIDTH/HEIGHT)
 WIDTH = 128
@@ -366,8 +371,22 @@ while True:
     now = time.monotonic()
 
     # --- Poll backend ---
-    if last_poll is None or (now - last_poll) >= poll_interval:
+    poll_due = last_poll is None or (now - last_poll) >= poll_interval
+    if (
+        poll_due
+        and last_poll is not None
+        and frames
+        and frames[frame_index][0] < ANIMATION_FRAME_SEC
+        and (now - last_poll) < poll_interval + POLL_MAX_DEFER
+    ):
+        poll_due = False  # mid-animation: wait for a held frame
+
+    if poll_due:
+        poll_started = time.monotonic()
         result = fetch_display(etag)
+        # The frame on screen stays up while we download, so it keeps its full
+        # time afterwards (otherwise a slow poll swallows the pause on a frame).
+        last_rotation += time.monotonic() - poll_started
 
         if result is NOT_MODIFIED:
             failures = 0
@@ -408,7 +427,9 @@ while True:
         if frames and frame_grid.hidden:
             show_frame(frames[frame_index])
 
-        last_poll = time.monotonic()
+        # Poll every poll_interval seconds start to start, not start to finish.
+        last_poll = poll_started
+        now = time.monotonic()
 
     # --- Frame rotation ---
     if len(frames) > 1 and (now - last_rotation) >= frames[frame_index][0]:
