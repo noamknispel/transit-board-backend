@@ -21,68 +21,47 @@ function litPixels(canvas: Canvas, x0 = 0, x1 = canvas.width): number {
   return n;
 }
 
-describe("encodeDisplay", () => {
+describe("encodeDisplay settings", () => {
+  // These tests look at a one-frame clip; its palette starts after the 16 byte header and 6 byte clip head.
+  const PALETTE = HEADER_LENGTH + 6;
+  const encode = (frames: { canvas: Canvas; durationSec: number }[], s: object) => encodeDisplay([{ frames }], s as typeof settings);
   const frame = () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 4, 4, [255, 0, 0]);
     return c;
   };
 
-  test("writes the documented header", () => {
-    const { body } = encodeDisplay([{ canvas: frame(), durationSec: 4 }], { ...settings, pollAfterSec: 15 });
-    const view = new DataView(body.buffer);
-    expect(String.fromCharCode(body[0]!, body[1]!)).toBe("TB");
-    expect(body[2]).toBe(1); // protocol version
-    expect(body[3]).toBe(HEADER_LENGTH);
-    expect(body[4]).toBe(1); // frame count
-    expect(view.getUint16(6, true)).toBe(15);
-    expect(view.getUint16(8, true)).toBe(W);
-    expect(view.getUint16(10, true)).toBe(H);
-    expect(body[12]).toBe(255); // brightness unset
-  });
-
-  test("lays out frames as duration, palette, pixels", () => {
-    const { body } = encodeDisplay([{ canvas: frame(), durationSec: 4 }], settings);
-    const view = new DataView(body.buffer);
-    expect(view.getUint16(HEADER_LENGTH, true)).toBe(40); // tenths of a second
-    expect(view.getUint16(HEADER_LENGTH + 2, true)).toBe(2); // black + red
-    // palette: black first (pixel 0,0 is red -> index 0 is red actually)
-    const palette = body.slice(HEADER_LENGTH + 4, HEADER_LENGTH + 4 + 6);
-    expect(Array.from(palette)).toEqual([255, 0, 0, 0, 0, 0]);
-    expect(body.length).toBe(HEADER_LENGTH + 4 + 6 + W * H);
-  });
-
   test("dims the palette, rounding each channel to a level the panel can show", () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 1, 1, [255, 100, 0]);
-    const { body, etag } = encodeDisplay([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 10 });
-    const palette = Array.from(body.slice(HEADER_LENGTH + 4, HEADER_LENGTH + 4 + 3));
+    const { body, etag } = encode([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 10 });
+    const palette = Array.from(body.slice(PALETTE, PALETTE + 3));
     expect(palette).toEqual([32, 16, 0]); // 255 -> 26 -> 32, 100 -> 10 -> 16, 0 stays off
     // Pixels are untouched, only the palette changes, and so does the etag.
-    expect(etag).not.toBe(encodeDisplay([{ canvas: c, durationSec: 4 }], settings).etag);
+    expect(etag).not.toBe(encode([{ canvas: c, durationSec: 4 }], settings).etag);
   });
 
   test("dimming turns faint channels off instead of boosting them", () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 1, 1, [30, 20, 10]);
-    const { body } = encodeDisplay([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 45 });
-    const palette = Array.from(body.slice(HEADER_LENGTH + 4, HEADER_LENGTH + 4 + 3));
+    const { body } = encode([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 45 });
+    const palette = Array.from(body.slice(PALETTE, PALETTE + 3));
     expect(palette).toEqual([16, 16, 0]); // 30 -> 14 -> 16, 20 -> 9 -> 16, 10 -> 5 -> 0
   });
 
   test("dimming keeps a dark red red instead of tinting it purple", () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 1, 1, [70, 12, 14]);
-    const { body } = encodeDisplay([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 45 });
+    const { body } = encode([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 45 });
     // 70,12,14 -> 31,5,6: the faint green and blue go off rather than being lifted to a visible level
-    expect(Array.from(body.slice(HEADER_LENGTH + 4, HEADER_LENGTH + 4 + 3))).toEqual([32, 0, 0]);
+    expect(Array.from(body.slice(PALETTE, PALETTE + 3))).toEqual([32, 0, 0]);
   });
 
   test("color balance scales each channel, with or without dimming", () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 1, 1, [200, 200, 200]);
     const first = (s: object) =>
-      Array.from(encodeDisplay([{ canvas: c, durationSec: 4 }], { ...settings, ...s }).body.slice(HEADER_LENGTH + 4, HEADER_LENGTH + 7));
+      Array.from(encode([{ canvas: c, durationSec: 4 }], { ...settings, ...s }).body.slice(PALETTE, PALETTE + 3));
     expect(first({ colorBalance: [1, 0.5, 0.25] })).toEqual([200, 100, 50]);
     // dimmed: 200 * 0.5 = 100 -> level 96/112; the balanced channels follow
     expect(first({ dimPercent: 50, colorBalance: [1, 0.5, 0.25] })).toEqual([96, 48, 32]);
@@ -94,37 +73,37 @@ describe("encodeDisplay", () => {
     const c = new Canvas(W, H);
     c.fillRect(0, 0, 1, 1, [100, 100, 100]);
     const first = (bitDepth: number) =>
-      encodeDisplay([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 50, bitDepth }).body[HEADER_LENGTH + 4];
+      encode([{ canvas: c, durationSec: 4 }], { ...settings, dimPercent: 50, bitDepth }).body[PALETTE];
     expect(first(4)).toBe(48); // 50 -> nearest of steps of 16
     expect(first(5)).toBe(48); // 50 -> steps of 8 -> 48
     expect(first(6)).toBe(52); // 50 -> steps of 4 -> 52
   });
 
   test("brightness 0 in the header turns the panel off", () => {
-    const { body } = encodeDisplay([{ canvas: frame(), durationSec: 4 }], { ...settings, brightness: 0 });
+    const { body } = encode([{ canvas: frame(), durationSec: 4 }], { ...settings, brightness: 0 });
     expect(body[12]).toBe(0);
   });
 
   test("etag is stable for identical input", () => {
-    const a = encodeDisplay([{ canvas: frame(), durationSec: 4 }], settings);
-    const b = encodeDisplay([{ canvas: frame(), durationSec: 4 }], settings);
+    const a = encode([{ canvas: frame(), durationSec: 4 }], settings);
+    const b = encode([{ canvas: frame(), durationSec: 4 }], settings);
     expect(a.etag).toBe(b.etag);
   });
 
   test("etag changes when pixels, duration, or settings change", () => {
-    const base = encodeDisplay([{ canvas: frame(), durationSec: 4 }], settings).etag;
+    const base = encode([{ canvas: frame(), durationSec: 4 }], settings).etag;
 
     const moved = frame();
     moved.setPixel(50, 10, WHITE);
-    expect(encodeDisplay([{ canvas: moved, durationSec: 4 }], settings).etag).not.toBe(base);
-    expect(encodeDisplay([{ canvas: frame(), durationSec: 5 }], settings).etag).not.toBe(base);
+    expect(encode([{ canvas: moved, durationSec: 4 }], settings).etag).not.toBe(base);
+    expect(encode([{ canvas: frame(), durationSec: 5 }], settings).etag).not.toBe(base);
     // Settings changes must reach the device even if pixels are identical.
-    expect(encodeDisplay([{ canvas: frame(), durationSec: 4 }], { ...settings, pollAfterSec: 30 }).etag).not.toBe(base);
-    expect(encodeDisplay([{ canvas: frame(), durationSec: 4 }], { ...settings, brightness: 50 }).etag).not.toBe(base);
+    expect(encode([{ canvas: frame(), durationSec: 4 }], { ...settings, pollAfterSec: 30 }).etag).not.toBe(base);
+    expect(encode([{ canvas: frame(), durationSec: 4 }], { ...settings, brightness: 50 }).etag).not.toBe(base);
   });
 
   test("rejects frames that don't match the display size", () => {
-    expect(() => encodeDisplay([{ canvas: new Canvas(64, 32), durationSec: 1 }], settings)).toThrow();
+    expect(() => encode([{ canvas: new Canvas(64, 32), durationSec: 1 }], settings)).toThrow();
   });
 });
 

@@ -2,8 +2,9 @@ import { DeviceModel, MIN_BRIGHTNESS, type DisplaySettingsUpdate } from "../mode
 import { isDisplayOn, validateWindow, withDisplayState } from "../services/schedule.js";
 import { getWidgetsData } from "./widget.controller.js";
 import { widgetRegistry } from "../widgets/index.js";
-import { DEFAULT_BIT_DEPTH, encodeDisplay, simulatePanel, type EncodedDisplay, type EncodedFrame } from "../render/encode.js";
+import { clipCanvases, DEFAULT_BIT_DEPTH, encodeDisplay, simulatePanel, type Clip, type EncodedDisplay, type EncodedFrame } from "../render/encode.js";
 import { encodePng } from "../render/png.js";
+import { pagesOf } from "../widgets/base.js";
 import { statusCanvas, type RenderContext } from "../render/layout.js";
 import { Canvas } from "../render/canvas.js";
 
@@ -28,8 +29,9 @@ const COLOR_BALANCE = (() => {
   return gains as [number, number, number];
 })();
 const POLL_AFTER_SEC = Number(process.env.DISPLAY_POLL_SECONDS || "10");
-// Every frame lives in the microcontroller's RAM (~4 KB each), so cap them.
-const MAX_FRAMES = Math.min(255, Number(process.env.DISPLAY_MAX_FRAMES || "16"));
+// Clips are kept in the board's RAM as sent (a few hundred bytes per animation
+// frame), so the budget is in bytes rather than frames.
+const MAX_BODY_BYTES = Number(process.env.DISPLAY_MAX_BYTES || "60000");
 const DEFAULT_DURATION_SEC = 5;
 // Collapses bursts (device + dashboard preview) into one render.
 const CACHE_TTL_MS = Number(process.env.DISPLAY_CACHE_MS || "2000");
@@ -50,30 +52,28 @@ const jsonResponse = (data: any, status = 200) =>
 async function renderDevice(deviceId: string): Promise<RenderedDisplay> {
   const device = DeviceModel.getById(deviceId);
   const widgets = await getWidgetsData(deviceId);
-  const frames: EncodedFrame[] = [];
+  const clips: Clip[] = [];
 
   for (const widget of widgets) {
     const plugin = widgetRegistry.get(widget.type);
     if (!plugin) continue;
     try {
       const durationSec = widget.duration > 0 ? widget.duration : DEFAULT_DURATION_SEC;
-      for (const page of plugin.render(widget.data, DISPLAY)) {
-        frames.push(page instanceof Canvas ? { canvas: page, durationSec } : page);
-      }
+      const result = plugin.render(widget.data, DISPLAY);
+      const frames: EncodedFrame[] = pagesOf(result).map((page) => (page instanceof Canvas ? { canvas: page, durationSec } : page));
+      if (frames.length === 0) continue;
+      const looping = !Array.isArray(result) && result.loop === true;
+      clips.push({ frames, showSec: looping ? durationSec : undefined });
     } catch (error) {
       console.error(`Error rendering widget ${widget.id} (${widget.type}):`, error);
     }
   }
 
-  if (frames.length === 0) {
-    frames.push({ canvas: statusCanvas(DISPLAY, "No widgets"), durationSec: 10 });
-  }
-  if (frames.length > MAX_FRAMES) {
-    console.warn(`Device ${deviceId}: ${frames.length} frames, truncating to ${MAX_FRAMES}`);
-    frames.length = MAX_FRAMES;
+  if (clips.length === 0) {
+    clips.push({ frames: [{ canvas: statusCanvas(DISPLAY, "No widgets"), durationSec: 10 }] });
   }
 
-  const encoded = encodeDisplay(frames, {
+  const settings = {
     ...DISPLAY,
     pollAfterSec: POLL_AFTER_SEC,
     // Header brightness switches the panel on/off; the dimming is in the palette.
@@ -81,8 +81,19 @@ async function renderDevice(deviceId: string): Promise<RenderedDisplay> {
     dimPercent: device?.brightness ?? 100,
     colorBalance: COLOR_BALANCE,
     bitDepth: BIT_DEPTH,
-  });
-  return { encoded, canvases: frames.map((f) => f.canvas) };
+  };
+
+  // Drop whole clips from the end until the body fits the board's memory.
+  let kept = clips;
+  let encoded = encodeDisplay(kept, settings);
+  while (encoded.body.length > MAX_BODY_BYTES && kept.length > 1) {
+    kept = kept.slice(0, -1);
+    encoded = encodeDisplay(kept, settings);
+  }
+  if (kept.length < clips.length) {
+    console.warn(`Device ${deviceId}: display is ${clips.length} clips, sending ${kept.length} to fit ${MAX_BODY_BYTES} bytes`);
+  }
+  return { encoded, canvases: clipCanvases(clips) };
 }
 
 function getRendered(deviceId: string): Promise<RenderedDisplay> {

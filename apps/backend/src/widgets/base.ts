@@ -8,6 +8,24 @@ export interface TimedPage {
 }
 
 /**
+ * What a widget's render() can return: plain pages, or an animation that
+ * repeats for as long as the widget is on screen (a spinning disc, a blinking
+ * face). Looping needs a device that speaks protocol v2; older firmware plays
+ * the pages once.
+ */
+export interface WidgetClip {
+  pages: (Canvas | TimedPage)[];
+  loop?: boolean;
+}
+
+export type RenderResult = (Canvas | TimedPage)[] | WidgetClip;
+
+/** A widget's pages, whichever form render() returned them in. */
+export function pagesOf(result: RenderResult): (Canvas | TimedPage)[] {
+  return Array.isArray(result) ? result : result.pages;
+}
+
+/**
  * Base interface for widget plugins
  * Each widget type implements this interface to provide data and draw it
  */
@@ -33,7 +51,7 @@ export interface WidgetPlugin {
    *          configured duration (e.g. transit pages through its arrivals).
    *          A page may instead be a TimedPage to choose its own duration.
    */
-  render(data: any, ctx: RenderContext): (Canvas | TimedPage)[];
+  render(data: any, ctx: RenderContext): RenderResult;
 
   /**
    * Optional: whether the widget has anything to show right now. Hidden
