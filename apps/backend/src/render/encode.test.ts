@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Canvas } from "./canvas.js";
-import { changedRects, encodeDisplay, fullPayload, KIND_FULL, KIND_RECTS, mergeIdentical, type Clip } from "./encode.js";
+import { changedRects, clipCanvases, encodeDisplay, fullPayload, KIND_FULL, KIND_RECTS, mergeIdentical, type Clip } from "./encode.js";
 
 const W = 16;
 const H = 8;
@@ -162,6 +162,17 @@ describe("encodeDisplay", () => {
 
   test("rejects frames of the wrong size", () => {
     expect(() => encodeDisplay([{ frames: [{ canvas: new Canvas(4, 4), durationSec: 1 }] }], settings)).toThrow();
+  });
+});
+
+describe("clipCanvases", () => {
+  test("a long animation is sampled, a short one is shown whole", () => {
+    const frame = (i: number) => ({ canvas: canvas((c) => c.fillRect(0, 0, i + 1, 1, RED)), durationSec: 0.1 });
+    const long = { frames: Array.from({ length: 40 }, (_, i) => frame(i)) };
+    const short = { frames: [frame(0), frame(1), frame(2)] };
+    const shown = clipCanvases([long, short]);
+    expect(shown).toHaveLength(6 + 3);
+    expect(shown[0]).toBe(long.frames[0]!.canvas); // first frame is always there
   });
 });
 

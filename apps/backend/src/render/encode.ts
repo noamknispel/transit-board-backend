@@ -388,12 +388,14 @@ export function encodeDisplay(clips: Clip[], settings: DisplaySettings): Encoded
   return { body, etag };
 }
 
-/** The frames a version 1 device plays: every clip's frames in order, once. */
-export function flattenClips(clips: Clip[]): EncodedFrame[] {
-  return clips.flatMap((c) => c.frames);
-}
-
-/** Canvases for previews: the frames of every clip, in order. */
-export function clipCanvases(clips: Clip[]): Canvas[] {
-  return flattenClips(clips).map((f) => f.canvas);
+/**
+ * Canvases for previews: a few frames of each clip, evenly spaced and always
+ * including the first, so an animation doesn't turn the preview into a tower.
+ */
+export function clipCanvases(clips: Clip[], perClip = 6): Canvas[] {
+  return clips.flatMap((clip) => {
+    const frames = mergeIdentical(clip.frames);
+    if (frames.length <= perClip) return frames.map((f) => f.canvas);
+    return Array.from({ length: perClip }, (_, i) => frames[Math.floor((i * frames.length) / perClip)]!.canvas);
+  });
 }
