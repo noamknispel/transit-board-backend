@@ -1,4 +1,4 @@
-import type { Device, DisplaySettingsUpdate, Widget, CreateWidgetRequest, UpdateWidgetRequest, Subscription, SpotifyStatus } from '../types';
+import type { Device, DisplaySettingsUpdate, GifFit, GifImportResult, Widget, CreateWidgetRequest, UpdateWidgetRequest, Subscription, SpotifyStatus } from '../types';
 
 // Use relative URLs in production (served by backend), or VITE_API_URL for local dev
 const API_BASE = import.meta.env.VITE_API_URL || '';
@@ -45,6 +45,25 @@ class ApiClient {
 
   async getSpotifyStatus(): Promise<SpotifyStatus> {
     return this.request<SpotifyStatus>('/spotify/status');
+  }
+
+  /** Convert a GIF into Pixel Art config that fits the board; the backend does the work. */
+  async importGif(file: File, fit: GifFit): Promise<GifImportResult> {
+    const response = await fetch(`${API_BASE}/pixelart/import-gif?fit=${fit}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/gif' },
+      body: file,
+    });
+    if (!response.ok) {
+      let message = `Upload failed (${response.status})`;
+      try {
+        message = (await response.json()).error ?? message;
+      } catch {
+        // keep the generic message
+      }
+      throw new Error(message);
+    }
+    return response.json();
   }
 
   // Widget endpoints
