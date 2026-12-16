@@ -15,6 +15,7 @@
   "dependencies": {
     "gtfs-rt-bindings": "^4.9.0",
     "gtfs-stream": "^3.0.0",
-    "jpeg-js": "^0.4.4"
+    "jpeg-js": "^0.4.4",
+    "omggif": "^1.0.10"
   }
 }

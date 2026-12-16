@@ -4,6 +4,7 @@ import * as displayController from "./controllers/display.controller";
 import * as logsController from "./controllers/logs.controller";
 import * as spotifyController from "./controllers/spotify.controller";
 import * as agentsController from "./controllers/agents.controller";
+import * as pixelartController from "./controllers/pixelart.controller";
 
 export const router = async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
@@ -81,6 +82,11 @@ export const router = async (req: Request): Promise<Response> => {
   // GET /spotify/status - Whether a Spotify account is connected
   if (pathname === "/spotify/status" && method === "GET") {
     return spotifyController.getStatus();
+  }
+
+  // POST /pixelart/import-gif - Turn an uploaded GIF into Pixel Art widget config
+  if (pathname === "/pixelart/import-gif" && method === "POST") {
+    return pixelartController.importGifFile(req);
   }
 
   // POST /agents/events - Claude Code hooks report session state here
