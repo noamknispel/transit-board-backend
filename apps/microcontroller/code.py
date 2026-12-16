@@ -430,6 +430,8 @@ while True:
                 if settings["brightness"] is not None:
                     display.brightness = settings["brightness"] / 100
                 player.load(new_clips, time.monotonic())
+                gc.collect()
+                print("Free memory:", gc.mem_free(), "bytes")
 
         # A reconnect may have replaced the picture with status text.
         player.redraw()
