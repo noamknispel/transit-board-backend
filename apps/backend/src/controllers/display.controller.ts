@@ -5,7 +5,7 @@ import { widgetRegistry } from "../widgets/index.js";
 import { DEFAULT_BIT_DEPTH, encodeDisplay, simulatePanel, type EncodedDisplay, type EncodedFrame } from "../render/encode.js";
 import { encodePng } from "../render/png.js";
 import { statusCanvas, type RenderContext } from "../render/layout.js";
-import type { Canvas } from "../render/canvas.js";
+import { Canvas } from "../render/canvas.js";
 
 // Display geometry and polling cadence. Brightness and on/off are per device
 // (devices table) and travel in the same payload.
@@ -57,8 +57,8 @@ async function renderDevice(deviceId: string): Promise<RenderedDisplay> {
     if (!plugin) continue;
     try {
       const durationSec = widget.duration > 0 ? widget.duration : DEFAULT_DURATION_SEC;
-      for (const canvas of plugin.render(widget.data, DISPLAY)) {
-        frames.push({ canvas, durationSec });
+      for (const page of plugin.render(widget.data, DISPLAY)) {
+        frames.push(page instanceof Canvas ? { canvas: page, durationSec } : page);
       }
     } catch (error) {
       console.error(`Error rendering widget ${widget.id} (${widget.type}):`, error);

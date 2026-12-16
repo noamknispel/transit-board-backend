@@ -1,6 +1,12 @@
 import type { Canvas } from "../render/canvas.js";
 import type { RenderContext } from "../render/layout.js";
 
+/** A page that sets its own on-screen time, for animation (e.g. scrolling text). */
+export interface TimedPage {
+  canvas: Canvas;
+  durationSec: number;
+}
+
 /**
  * Base interface for widget plugins
  * Each widget type implements this interface to provide data and draw it
@@ -25,8 +31,9 @@ export interface WidgetPlugin {
    * @param ctx Size of the display to draw for
    * @returns One canvas per "page". Each page is shown for the widget's
    *          configured duration (e.g. transit pages through its arrivals).
+   *          A page may instead be a TimedPage to choose its own duration.
    */
-  render(data: any, ctx: RenderContext): Canvas[];
+  render(data: any, ctx: RenderContext): (Canvas | TimedPage)[];
 
   /**
    * Optional: whether the widget has anything to show right now. Hidden

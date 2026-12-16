@@ -93,6 +93,7 @@ export function AddWidgetModal({
   const [spotifyProgressPosition, setSpotifyProgressPosition] = useState<'top' | 'bottom'>('top');
   // 'detail', or 'pixel-<blocks across>'
   const [spotifyArt, setSpotifyArt] = useState('pixel-8');
+  const [spotifyShape, setSpotifyShape] = useState<'square' | 'cd'>('square');
   // null until loaded (or if the status request failed)
   const [spotifyStatus, setSpotifyStatus] = useState<SpotifyStatus | null>(null);
 
@@ -195,6 +196,7 @@ export function AddWidgetModal({
           setSpotifyColor(typeof config.color === 'string' ? config.color : '#FFFFFF');
           setSpotifyShowProgress(typeof config.showProgress === 'boolean' ? config.showProgress : true);
           setSpotifyProgressPosition(config.progressPosition === 'bottom' ? 'bottom' : 'top');
+          setSpotifyShape(config.artShape === 'cd' ? 'cd' : 'square');
           setSpotifyArt(config.artStyle === 'detail' ? 'detail' : `pixel-${[4, 16].includes(config.artBlocks) ? config.artBlocks : 8}`);
           break;
         case 'agents':
@@ -231,6 +233,7 @@ export function AddWidgetModal({
       setSpotifyShowProgress(true);
       setSpotifyProgressPosition('top');
       setSpotifyArt('pixel-8');
+      setSpotifyShape('square');
       setArt(blankArt());
       setAgentsShowWhen('attention');
       setAgentsLayout('detail');
@@ -385,7 +388,7 @@ export function AddWidgetModal({
         // Transit widget always uses all subscriptions configured for the device.
         return { showOriginInitials };
       case 'spotify':
-        return { color: spotifyColor, showProgress: spotifyShowProgress, progressPosition: spotifyProgressPosition, ...spotifyArtConfig() };
+        return { color: spotifyColor, showProgress: spotifyShowProgress, progressPosition: spotifyProgressPosition, artShape: spotifyShape, ...spotifyArtConfig() };
       case 'agents':
         return { showWhen: agentsShowWhen, layout: agentsLayout };
       case 'pixelart':
@@ -676,6 +679,21 @@ export function AddWidgetModal({
                     <option value="pixel-4">Pixel 4×4 (chunkiest)</option>
                     <option value="detail">Detail (every pixel)</option>
                   </select>
+                  <label className="tb-label">Album Art Shape</label>
+                  <select
+                    value={spotifyShape}
+                    onChange={(e) => setSpotifyShape(e.target.value === 'cd' ? 'cd' : 'square')}
+                    className="tb-input mb-1"
+                  >
+                    <option value="square">Square</option>
+                    <option value="cd">Spinning CD</option>
+                  </select>
+                  {spotifyShape === 'cd' && (
+                    <p className="mb-4 text-xs text-gray-500">
+                      Animated: uses 8 of the board&apos;s frames, and the widget shows for about 2.4 seconds per turn of the rotation.
+                    </p>
+                  )}
+                  {spotifyShape !== 'cd' && <div className="mb-4" />}
                   <label className="tb-label">Title Color</label>
                   <div className="mb-4 flex gap-2">
                     <input

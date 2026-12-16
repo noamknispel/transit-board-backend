@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Canvas } from "../render/canvas.js";
 import { parseNowPlaying, SpotifyService } from "../services/spotify.js";
-import { SpotifyWidgetPlugin, toDisplayText, truncate } from "./spotify.js";
+import { scrollOffsets, spinProgress, SpotifyWidgetPlugin, toDisplayText, truncate } from "./spotify.js";
 
 const ctx = { width: 128, height: 32 };
 
@@ -65,7 +65,14 @@ describe("text for the matrix", () => {
 });
 
 describe("spotify widget", () => {
-  const spotify = new SpotifyWidgetPlugin();
+  const plugin = new SpotifyWidgetPlugin();
+  // Tests that don't care about animation look at the plain canvases.
+  const spotify = {
+    ...plugin,
+    isVisible: (d: any) => plugin.isVisible(d),
+    validateConfig: (c: any) => plugin.validateConfig(c),
+    render: (d: any, c: typeof ctx) => plugin.render(d, c).map((p) => (p instanceof Canvas ? p : p.canvas)),
+  };
   const playing = { playing: true, title: "Song", artist: "Artist", artUrl: null, progressMs: 60_000, durationMs: 240_000, color: "#FFFFFF", showProgress: true };
 
   test("is visible only while playing", () => {
@@ -119,17 +126,97 @@ describe("spotify widget", () => {
   });
 
   test("keeps long text inside the board", () => {
-    const [canvas] = spotify.render({ ...playing, title: "x".repeat(80), artist: "y".repeat(80) }, ctx);
-    // Rows 1-30 hold text; the progress bar may touch the edge on row 0
-    expect(lit(canvas!, ctx.width - 2, ctx.width, 1, ctx.height - 1)).toBe(0);
+    for (const canvas of spotify.render({ ...playing, title: "x".repeat(80), artist: "y".repeat(80) }, ctx)) {
+      // Rows 1-30 hold text; the progress bar may touch the edge on row 0
+      expect(lit(canvas, ctx.width - 2, ctx.width, 1, ctx.height - 1)).toBe(0);
+    }
+  });
+
+  test("text that fits is a single static page", () => {
+    expect(plugin.render(playing, ctx)).toHaveLength(1);
+  });
+
+  test("text that is cut off scrolls, holding at both ends", () => {
+    const pages = plugin.render({ ...playing, title: "A very long track title indeed" }, ctx);
+    expect(pages.length).toBeGreaterThan(2);
+    expect(pages.length).toBeLessThanOrEqual(8);
+    for (const page of pages) expect(page instanceof Canvas).toBe(false);
+    const timed = pages as { canvas: Canvas; durationSec: number }[];
+    expect(timed[0]!.durationSec).toBeGreaterThan(timed[1]!.durationSec);
+    expect(timed.at(-1)!.durationSec).toBeGreaterThan(timed[1]!.durationSec);
+    // The title moves between pages; the artist row (which fits) does not.
+    const rows = (c: Canvas, y0: number, y1: number) => Array.from(c.data.slice(y0 * c.width * 3, y1 * c.width * 3));
+    expect(rows(timed[0]!.canvas, 2, 15)).not.toEqual(rows(timed[1]!.canvas, 2, 15));
+    expect(rows(timed[0]!.canvas, 18, 30)).toEqual(rows(timed[1]!.canvas, 18, 30));
+  });
+
+  test("scroll shows the end of the text on the last page", () => {
+    const pages = plugin.render({ ...playing, title: "A very long track title indeed" }, ctx);
+    const first = pages[0] as { canvas: Canvas };
+    const last = pages.at(-1) as { canvas: Canvas };
+    // The rightmost text column is lit on the last page, not the first.
+    expect(lit(last.canvas, ctx.width - 6, ctx.width - 2, 2, 15)).toBeGreaterThan(0);
+    expect(lit(first.canvas, ctx.width - 6, ctx.width - 2, 2, 15)).toBeGreaterThan(0); // text overflows at the start too
+  });
+
+  test("a CD is a flipbook of the disc turning, one revolution", () => {
+    // A left-to-right gradient, so turning the disc visibly changes it
+    const gradient = { width: 32, height: 32, data: new Uint8Array(32 * 32 * 3).map((_, i) => 40 + (Math.floor(i / 3) % 32) * 6) };
+    (SpotifyService as any).art.set("cd-url", gradient);
+    const pages = plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx) as { canvas: Canvas; durationSec: number }[];
+    expect(pages).toHaveLength(8);
+    for (const page of pages) expect(page.durationSec).toBeLessThan(1);
+    // The disc has a hole in the middle and empty corners
+    expect(lit(pages[0]!.canvas, 15, 17, 15, 17)).toBe(0);
+    expect(lit(pages[0]!.canvas, 0, 1, 0, 1)).toBe(0);
+    expect(lit(pages[0]!.canvas, 0, 32, 0, 32)).toBeGreaterThan(300);
+    // It turns: consecutive frames differ in the art area
+    const art = (c: Canvas) => Array.from({ length: 32 * 32 }, (_, i) => c.getPixel(i % 32, Math.floor(i / 32)).join());
+    expect(art(pages[0]!.canvas)).not.toEqual(art(pages[1]!.canvas));
+    // ...and after a full revolution it comes back to the start
+    expect(art(pages[0]!.canvas)).toEqual(art(plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx).map((p: any) => p)[0]!.canvas));
+  });
+
+  test("a CD without art is still the plain static page", () => {
+    expect(plugin.render({ ...playing, artShape: "cd" }, ctx)).toHaveLength(1);
+  });
+
+  test("a CD scrolls long text across its frames", () => {
+    const pages = plugin.render({ ...playing, artShape: "cd", title: "A very long track title indeed" }, ctx) as { canvas: Canvas }[];
+    const title = (i: number) => lit(pages[i]!.canvas, 36, ctx.width, 2, 15);
+    expect(spinProgress(0)).toBe(0);
+    expect(spinProgress(7)).toBe(1);
+    expect(spinProgress(3)).toBeGreaterThan(0);
+    expect(title(0)).toBeGreaterThan(0);
   });
 
   test("validates config", () => {
+    expect(() => spotify.validateConfig({ artShape: "triangle" })).toThrow();
+    expect(spotify.validateConfig({ artShape: "cd" })).toBe(true);
     expect(() => spotify.validateConfig({ showProgress: "yes" })).toThrow();
     expect(() => spotify.validateConfig({ progressPosition: "middle" })).toThrow();
     expect(() => spotify.validateConfig({ artStyle: "blurry" })).toThrow();
     expect(() => spotify.validateConfig({ artBlocks: 7 })).toThrow();
     expect(spotify.validateConfig({ artStyle: "pixel", artBlocks: 16 })).toBe(true);
     expect(spotify.validateConfig({})).toBe(true);
+  });
+});
+
+describe("scrollOffsets", () => {
+  test("is empty when nothing overflows", () => {
+    expect(scrollOffsets([0, -5])).toEqual([]);
+  });
+
+  test("moves overflowing lines from 0 to their end together and leaves others alone", () => {
+    const frames = scrollOffsets([60, 0]);
+    expect(frames[0]).toEqual([0, 0]);
+    expect(frames.at(-1)).toEqual([60, 0]);
+    const firstCol = frames.map((f) => f[0]!);
+    expect(firstCol).toEqual([...firstCol].sort((a, b) => a - b));
+  });
+
+  test("never exceeds the frame budget", () => {
+    expect(scrollOffsets([5000], 8)).toHaveLength(8);
+    expect(scrollOffsets([4], 8).length).toBeLessThanOrEqual(8);
   });
 });

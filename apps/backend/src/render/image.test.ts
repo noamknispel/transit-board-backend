@@ -71,6 +71,27 @@ describe("boostSaturation", () => {
   });
 });
 
+describe("boostSaturation taper", () => {
+  test("lifts muted colors more than vivid ones, and leaves fully saturated ones alone", () => {
+    const spread = (c: [number, number, number], factor: number) => {
+      const [r, g, b] = Array.from(boostSaturation(bitmap(1, 1, () => c), factor, true).data) as number[];
+      return Math.max(r!, g!, b!) - Math.min(r!, g!, b!);
+    };
+    const muted = spread([100, 90, 80], 1.5) / 20; // relative to the original spread
+    const vivid = spread([200, 60, 20], 1.5) / 180;
+    expect(muted).toBeGreaterThan(1.2);
+    expect(vivid).toBeLessThan(muted);
+    expect(Array.from(boostSaturation(bitmap(1, 1, () => [200, 0, 0]), 2, true).data)).toEqual([200, 0, 0]);
+  });
+});
+
+describe("boostSaturation below 1", () => {
+  test("mutes every pixel, vivid or not, even with the taper", () => {
+    expect(Array.from(boostSaturation(bitmap(1, 1, () => [200, 0, 0]), 0.5, true).data)).toEqual([200, 100, 100]);
+    expect(Array.from(boostSaturation(bitmap(1, 1, () => [100, 80, 60]), 0.5, true).data)).toEqual([100, 90, 80]);
+  });
+});
+
 describe("autoLevels", () => {
   test("brightens a dark image so its bright end reaches full brightness", () => {
     const dark = bitmap(10, 10, (x) => [40 + x * 4, 20, 10]); // peak 76

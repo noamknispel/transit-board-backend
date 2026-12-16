@@ -66,16 +66,25 @@ export function autoLevels(src: Bitmap, maxGain: number): Bitmap {
  * the same. The panel has only 32 levels per channel (and fewer once dimmed),
  * so faint hues round to gray or off; a little extra saturation keeps them.
  * 1 leaves the image as it is.
+ *
+ * With `taper`, the push fades out as a pixel gets more saturated: muted
+ * pixels get the full `factor`, fully saturated ones none, so vivid covers
+ * aren't pushed into harsh, over-saturated colors. A factor below 1 mutes
+ * the colors instead (0.8 keeps 80% of each pixel's color spread).
  */
-export const ART_SATURATION = Number(process.env.SPOTIFY_ART_SATURATION || "1.15");
+export const ART_SATURATION = Number(process.env.SPOTIFY_ART_SATURATION || "1.4");
 
-export function boostSaturation(src: Bitmap, factor: number): Bitmap {
+export function boostSaturation(src: Bitmap, factor: number, taper = false): Bitmap {
   if (factor === 1) return src;
   const out = new Uint8Array(src.data.length);
   for (let i = 0; i < src.data.length; i += 3) {
     const peak = Math.max(src.data[i]!, src.data[i + 1]!, src.data[i + 2]!);
+    const low = Math.min(src.data[i]!, src.data[i + 1]!, src.data[i + 2]!);
+    const saturation = peak > 0 ? (peak - low) / peak : 0;
+    // The taper only makes sense for a boost; below 1 every pixel is muted evenly.
+    const f = taper && factor > 1 ? 1 + (factor - 1) * (1 - saturation) : factor;
     for (let c = 0; c < 3; c++) {
-      out[i + c] = Math.max(0, Math.min(255, Math.round(peak - (peak - src.data[i + c]!) * factor)));
+      out[i + c] = Math.max(0, Math.min(255, Math.round(peak - (peak - src.data[i + c]!) * f)));
     }
   }
   return { ...src, data: out };
@@ -195,7 +204,7 @@ export function styleArt(
   autoLevel = ART_AUTOLEVEL_MAX_GAIN,
 ): Bitmap {
   const base = style === "pixel" ? enlarge(downscale(art, blocks), art.width) : art;
-  return quantize(boostSaturation(applyGamma(autoLevels(base, autoLevel), gamma), saturation), ART_COLORS);
+  return quantize(boostSaturation(applyGamma(autoLevels(base, autoLevel), gamma), saturation, true), ART_COLORS);
 }
 
 /** Copy `bitmap` onto `canvas` with its top-left corner at (x, y). */
@@ -205,6 +214,33 @@ export function drawBitmap(canvas: Canvas, bitmap: Bitmap, x: number, y: number)
       const i = (yy * bitmap.width + xx) * 3;
       const color: RGB = [bitmap.data[i]!, bitmap.data[i + 1]!, bitmap.data[i + 2]!];
       canvas.setPixel(x + xx, y + yy, color);
+    }
+  }
+}
+
+/**
+ * Draw `bitmap` as a round disc turned by `angle` radians, with a small hole
+ * in the middle like a CD. Pixels outside the disc and in the hole are left
+ * alone. Samples the nearest source pixel, so the art's palette is unchanged.
+ */
+export function drawDisc(canvas: Canvas, bitmap: Bitmap, x: number, y: number, angle: number, holeRadius = 2.5): void {
+  const cx = (bitmap.width - 1) / 2;
+  const cy = (bitmap.height - 1) / 2;
+  const radius = Math.min(bitmap.width, bitmap.height) / 2;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  for (let yy = 0; yy < bitmap.height; yy++) {
+    for (let xx = 0; xx < bitmap.width; xx++) {
+      const dx = xx - cx;
+      const dy = yy - cy;
+      const d = Math.hypot(dx, dy);
+      if (d > radius - 0.5 || d < holeRadius) continue;
+      // Where this pixel came from before the disc was turned
+      const sx = Math.round(cx + dx * cos + dy * sin);
+      const sy = Math.round(cy - dx * sin + dy * cos);
+      if (sx < 0 || sy < 0 || sx >= bitmap.width || sy >= bitmap.height) continue;
+      const i = (sy * bitmap.width + sx) * 3;
+      canvas.setPixel(x + xx, y + yy, [bitmap.data[i]!, bitmap.data[i + 1]!, bitmap.data[i + 2]!]);
     }
   }
 }
