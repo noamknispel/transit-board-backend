@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Canvas } from "../render/canvas.js";
 import { parseNowPlaying, SpotifyService } from "../services/spotify.js";
-import { scrollOffsets, spinProgress, SpotifyWidgetPlugin, toDisplayText, truncate } from "./spotify.js";
+import { pagesOf } from "./base.js";
+import { scrollOffsets, spinProgress } from "../render/scroll.js";
+import { SpotifyWidgetPlugin, toDisplayText, truncate } from "./spotify.js";
 
 const ctx = { width: 128, height: 32 };
 
@@ -71,7 +73,7 @@ describe("spotify widget", () => {
     ...plugin,
     isVisible: (d: any) => plugin.isVisible(d),
     validateConfig: (c: any) => plugin.validateConfig(c),
-    render: (d: any, c: typeof ctx) => plugin.render(d, c).map((p) => (p instanceof Canvas ? p : p.canvas)),
+    render: (d: any, c: typeof ctx) => pagesOf(plugin.render(d, c)).map((p) => (p instanceof Canvas ? p : p.canvas)),
   };
   const playing = { playing: true, title: "Song", artist: "Artist", artUrl: null, progressMs: 60_000, durationMs: 240_000, color: "#FFFFFF", showProgress: true };
 
@@ -133,13 +135,13 @@ describe("spotify widget", () => {
   });
 
   test("text that fits is a single static page", () => {
-    expect(plugin.render(playing, ctx)).toHaveLength(1);
+    expect(pagesOf(plugin.render(playing, ctx))).toHaveLength(1);
   });
 
   test("text that is cut off scrolls, holding at both ends", () => {
-    const pages = plugin.render({ ...playing, title: "A very long track title indeed" }, ctx);
+    const pages = pagesOf(plugin.render({ ...playing, title: "A very long track title indeed" }, ctx));
     expect(pages.length).toBeGreaterThan(2);
-    expect(pages.length).toBeLessThanOrEqual(8);
+    expect(pages.length).toBeLessThanOrEqual(16);
     for (const page of pages) expect(page instanceof Canvas).toBe(false);
     const timed = pages as { canvas: Canvas; durationSec: number }[];
     expect(timed[0]!.durationSec).toBeGreaterThan(timed[1]!.durationSec);
@@ -151,7 +153,7 @@ describe("spotify widget", () => {
   });
 
   test("scroll shows the end of the text on the last page", () => {
-    const pages = plugin.render({ ...playing, title: "A very long track title indeed" }, ctx);
+    const pages = pagesOf(plugin.render({ ...playing, title: "A very long track title indeed" }, ctx));
     const first = pages[0] as { canvas: Canvas };
     const last = pages.at(-1) as { canvas: Canvas };
     // The rightmost text column is lit on the last page, not the first.
@@ -163,7 +165,7 @@ describe("spotify widget", () => {
     // A left-to-right gradient, so turning the disc visibly changes it
     const gradient = { width: 32, height: 32, data: new Uint8Array(32 * 32 * 3).map((_, i) => 40 + (Math.floor(i / 3) % 32) * 6) };
     (SpotifyService as any).art.set("cd-url", gradient);
-    const pages = plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx) as { canvas: Canvas; durationSec: number }[];
+    const pages = pagesOf(plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx)) as { canvas: Canvas; durationSec: number }[];
     expect(pages).toHaveLength(8);
     for (const page of pages) expect(page.durationSec).toBeLessThan(1);
     // The disc has a hole in the middle and empty corners
@@ -174,19 +176,37 @@ describe("spotify widget", () => {
     const art = (c: Canvas) => Array.from({ length: 32 * 32 }, (_, i) => c.getPixel(i % 32, Math.floor(i / 32)).join());
     expect(art(pages[0]!.canvas)).not.toEqual(art(pages[1]!.canvas));
     // ...and after a full revolution it comes back to the start
-    expect(art(pages[0]!.canvas)).toEqual(art(plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx).map((p: any) => p)[0]!.canvas));
+    expect(art(pages[0]!.canvas)).toEqual(art(pagesOf(plugin.render({ ...playing, artUrl: "cd-url", artShape: "cd", artStyle: "detail" }, ctx)).map((p: any) => p)[0]!.canvas));
+  });
+
+  test("animations loop for the widget's whole time; static text doesn't", () => {
+    const long = { ...playing, title: "A very long track title indeed" };
+    expect((plugin.render(long, ctx) as { loop: boolean }).loop).toBe(true);
+    expect(Array.isArray(plugin.render(playing, ctx))).toBe(true);
+    const gradient = { width: 32, height: 32, data: new Uint8Array(32 * 32 * 3).fill(120) };
+    (SpotifyService as any).art.set("flat-url", gradient);
+    expect((plugin.render({ ...playing, artUrl: "flat-url", artShape: "cd" }, ctx) as { loop: boolean }).loop).toBe(true);
+  });
+
+  test("a CD with scrolling text turns twice per loop so the text has time to move", () => {
+    const gradient = { width: 32, height: 32, data: new Uint8Array(32 * 32 * 3).fill(120) };
+    (SpotifyService as any).art.set("flat-url", gradient);
+    const calm = pagesOf(plugin.render({ ...playing, artUrl: "flat-url", artShape: "cd" }, ctx));
+    const busy = pagesOf(plugin.render({ ...playing, artUrl: "flat-url", artShape: "cd", title: "A very long track title indeed" }, ctx));
+    expect(calm).toHaveLength(8);
+    expect(busy).toHaveLength(16);
   });
 
   test("a CD without art is still the plain static page", () => {
-    expect(plugin.render({ ...playing, artShape: "cd" }, ctx)).toHaveLength(1);
+    expect(pagesOf(plugin.render({ ...playing, artShape: "cd" }, ctx))).toHaveLength(1);
   });
 
   test("a CD scrolls long text across its frames", () => {
-    const pages = plugin.render({ ...playing, artShape: "cd", title: "A very long track title indeed" }, ctx) as { canvas: Canvas }[];
+    const pages = pagesOf(plugin.render({ ...playing, artShape: "cd", title: "A very long track title indeed" }, ctx)) as { canvas: Canvas }[];
     const title = (i: number) => lit(pages[i]!.canvas, 36, ctx.width, 2, 15);
-    expect(spinProgress(0)).toBe(0);
-    expect(spinProgress(7)).toBe(1);
-    expect(spinProgress(3)).toBeGreaterThan(0);
+    expect(spinProgress(0, 8)).toBe(0);
+    expect(spinProgress(7, 8)).toBe(1);
+    expect(spinProgress(3, 8)).toBeGreaterThan(0);
     expect(title(0)).toBeGreaterThan(0);
   });
 

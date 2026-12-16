@@ -3,6 +3,7 @@ import { BLACK, Canvas, parseColor, WHITE } from "./canvas.js";
 import { encodeDisplay, HEADER_LENGTH, simulatePanel } from "./encode.js";
 import { CHAR_WIDTH, measureText } from "./font.js";
 import { encodePng } from "./png.js";
+import { pagesOf } from "../widgets/base.js";
 import { MessageWidgetPlugin } from "../widgets/message.js";
 import { ClockWidgetPlugin } from "../widgets/clock.js";
 
@@ -152,7 +153,7 @@ describe("widget renderers", () => {
   const ctx = { width: W, height: H };
 
   test("message draws in its configured color on row 0 only", () => {
-    const [canvas, ...rest] = new MessageWidgetPlugin().render({ text: "Hello", color: "#00FF00" }, ctx);
+    const [canvas, ...rest] = pagesOf(new MessageWidgetPlugin().render({ text: "Hello", color: "#00FF00" }, ctx)) as Canvas[];
     expect(rest).toHaveLength(0);
     expect(litPixels(canvas!)).toBeGreaterThan(0);
     for (let y = 0; y < H; y++)
@@ -163,6 +164,51 @@ describe("widget renderers", () => {
           expect(y).toBeLessThan(16);
         }
       }
+  });
+
+  describe("message marquee", () => {
+    const message = new MessageWidgetPlugin();
+    const long = "Subway service is running with delays on the A and C lines";
+    const litCols = (c: Canvas, x0: number, x1: number) => litPixels(c, x0, x1);
+
+    test("text that fits stays one static page", () => {
+      expect(Array.isArray(message.render({ text: "Hello", scroll: true }, ctx))).toBe(true);
+    });
+
+    test("long text scrolls and loops when scroll is on", () => {
+      const result = message.render({ text: long, color: "#FFFFFF", scroll: true }, ctx);
+      expect(Array.isArray(result)).toBe(false);
+      const pages = pagesOf(result) as { canvas: Canvas; durationSec: number }[];
+      expect((result as { loop: boolean }).loop).toBe(true);
+      expect(pages.length).toBeGreaterThan(3);
+      expect(pages.length).toBeLessThanOrEqual(16);
+      // Holds at both ends, short steps between
+      expect(pages[0]!.durationSec).toBeGreaterThan(pages[1]!.durationSec);
+      expect(pages.at(-1)!.durationSec).toBeGreaterThan(pages[1]!.durationSec);
+      // The text moves and never leaves its row or its margins
+      expect(Array.from(pages[0]!.canvas.data)).not.toEqual(Array.from(pages[1]!.canvas.data));
+      for (const page of pages) {
+        expect(litCols(page.canvas, 0, 2)).toBe(0);
+        expect(litCols(page.canvas, W - 2, W)).toBe(0);
+        for (let y = 16; y < H; y++) for (let x = 0; x < W; x++) expect(page.canvas.getPixel(x, y)).toEqual([0, 0, 0]);
+      }
+    });
+
+    test("the last page shows the end of the message", () => {
+      const pages = pagesOf(message.render({ text: long, scroll: true }, ctx)) as { canvas: Canvas }[];
+      expect(litCols(pages.at(-1)!.canvas, W - 8, W - 2)).toBeGreaterThan(0);
+    });
+
+    test("with scroll off, long text is cut to the panel and stays one page", () => {
+      const result = message.render({ text: long, scroll: false }, ctx);
+      expect(Array.isArray(result)).toBe(true);
+      expect(result).toHaveLength(1);
+    });
+
+    test("limits the length of a message", () => {
+      expect(() => message.validateConfig({ text: "x".repeat(201) })).toThrow();
+      expect(message.validateConfig({ text: "x".repeat(200) })).toBe(true);
+    });
   });
 
   test("clock draws both rows", () => {

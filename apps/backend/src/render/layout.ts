@@ -4,6 +4,11 @@ import { Canvas, WHITE } from "./canvas.js";
 export interface RenderContext {
   width: number;
   height: number;
+  /**
+   * How long the widget will be on screen, when known. Widgets that animate
+   * spread their animation over this time; without it they draw static pages.
+   */
+  durationSec?: number;
 }
 
 /** Each text row on the matrix is 16px tall (two rows on a 32px panel). */

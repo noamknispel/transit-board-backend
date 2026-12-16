@@ -545,10 +545,14 @@ export function AddWidgetModal({
                   <textarea
                     value={messageText}
                     onChange={(e) => setMessageText(e.target.value)}
-                    className="tb-input mb-4 min-h-[96px]"
+                    className="tb-input mb-1 min-h-[96px]"
                     placeholder="Enter your message..."
+                    maxLength={200}
                     required
                   />
+                  <p className="mb-4 text-xs text-ops-300">
+                    The board fits about 20 characters. Longer text scrolls when scrolling is on, up to 200 characters.
+                  </p>
                   <label className="tb-label">Text Color</label>
                   <div className="mb-4 flex gap-2">
                     <input

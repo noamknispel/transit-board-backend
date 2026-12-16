@@ -59,7 +59,7 @@ async function renderDevice(deviceId: string): Promise<RenderedDisplay> {
     if (!plugin) continue;
     try {
       const durationSec = widget.duration > 0 ? widget.duration : DEFAULT_DURATION_SEC;
-      const result = plugin.render(widget.data, DISPLAY);
+      const result = plugin.render(widget.data, { ...DISPLAY, durationSec });
       const frames: EncodedFrame[] = pagesOf(result).map((page) => (page instanceof Canvas ? { canvas: page, durationSec } : page));
       if (frames.length === 0) continue;
       const looping = !Array.isArray(result) && result.loop === true;

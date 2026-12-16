@@ -1,8 +1,9 @@
-import type { TimedPage, WidgetPlugin } from "./base.js";
+import type { RenderResult, WidgetPlugin } from "./base.js";
 import { Canvas, hexToRgb, parseColor, WHITE, type RGB } from "../render/canvas.js";
 import { CHAR_WIDTH, measureText } from "../render/font.js";
 import { drawBitmap, drawDisc, styleArt, type ArtStyle } from "../render/image.js";
-import { ROW_HEIGHT, rowCenter, type RenderContext } from "../render/layout.js";
+import { rowCenter, type RenderContext } from "../render/layout.js";
+import { drawClipped, scrollOffsets, spinProgress } from "../render/scroll.js";
 import { ART_SIZE, SpotifyService } from "../services/spotify.js";
 
 const ARTIST_COLOR = hexToRgb(0xa0a0a0);
@@ -15,18 +16,16 @@ const RIGHT_MARGIN = 2;
 /** Scrolling: hold the start and end so the text can be read, and keep the frame count (device RAM) small. */
 const SCROLL_START_HOLD_SEC = 2.5;
 const SCROLL_END_HOLD_SEC = 1.5;
-const SCROLL_STEP_SEC = 0.3;
-const SCROLL_MAX_FRAMES = 8;
-const SCROLL_MIN_STEP_PX = 3;
+const SCROLL_STEP_SEC = 0.2;
 /**
- * The spinning CD is a short flipbook of the disc at evenly spaced angles, one
- * revolution long. Every frame also carries a step of the text scroll, so
- * titles still scroll while the disc turns. Each frame costs board RAM, so
- * keep it small.
+ * The spinning CD is a flipbook of the disc at evenly spaced angles. Only the
+ * disc changes between frames, so a frame costs about 1 KB on the wire and in
+ * the board's RAM. One revolution is 8 frames; when the text also has to
+ * scroll, the loop is two revolutions so the text gets time to hold, move and
+ * hold again.
  */
-const SPIN_FRAMES = 8;
-const SPIN_STEP_SEC = 0.3;
-const SPIN_TEXT_HOLD_FRAMES = 2;
+const SPIN_FRAMES_PER_REV = 8;
+const SPIN_STEP_SEC = 0.25;
 export const ART_SHAPES = ["square", "cd"];
 
 /**
@@ -49,45 +48,6 @@ export function toDisplayText(text: string): string {
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
   return max <= 3 ? text.slice(0, max) : `${text.slice(0, max - 3)}...`;
-}
-
-/**
- * Horizontal offsets (px) for each frame of a scroll, as one entry per frame
- * per line: every line that overflows its window moves from 0 to its own
- * `overflow`, arriving together on the last frame. Lines that fit stay at 0.
- * Returns [] when nothing overflows.
- */
-export function scrollOffsets(overflows: number[], maxFrames = SCROLL_MAX_FRAMES): number[][] {
-  const longest = Math.max(0, ...overflows);
-  if (longest <= 0) return [];
-  // Prefer a smooth step, but never exceed the frame budget (start + end holds included).
-  const moving = Math.min(maxFrames - 2, Math.max(1, Math.ceil(longest / SCROLL_MIN_STEP_PX)));
-  const frames: number[][] = [overflows.map(() => 0)];
-  for (let k = 1; k <= moving; k++) {
-    frames.push(overflows.map((o) => Math.round((Math.max(0, o) * k) / (moving + 1))));
-  }
-  frames.push(overflows.map((o) => Math.max(0, o)));
-  return frames;
-}
-
-/** How far through its scroll the text is on spin frame `k`: held at the start and end, moving in between. */
-export function spinProgress(k: number, frames = SPIN_FRAMES, hold = SPIN_TEXT_HOLD_FRAMES): number {
-  const moving = frames - 1 - 2 * hold;
-  if (moving <= 0) return 0;
-  return Math.min(1, Math.max(0, (k - hold) / moving));
-}
-
-/** Draw `text` shifted left by `offset` into a window; anything outside the window is clipped. */
-function drawClipped(canvas: Canvas, text: string, offset: number, x: number, row: number, width: number, color: RGB): void {
-  const strip = new Canvas(width, ROW_HEIGHT);
-  strip.text(text, -offset, ROW_HEIGHT / 2, color);
-  const y0 = row * ROW_HEIGHT;
-  for (let y = 0; y < ROW_HEIGHT; y++) {
-    for (let xx = 0; xx < width; xx++) {
-      const px = strip.getPixel(xx, y);
-      if (px[0] || px[1] || px[2]) canvas.setPixel(x + xx, y0 + y, px);
-    }
-  }
 }
 
 /**
@@ -175,7 +135,7 @@ export class SpotifyWidgetPlugin implements WidgetPlugin {
     return data.playing === true;
   }
 
-  render(data: any, ctx: RenderContext): (Canvas | TimedPage)[] {
+  render(data: any, ctx: RenderContext): RenderResult {
     const decoded = SpotifyService.getArt(data.artUrl);
     const art =
       decoded &&
@@ -213,23 +173,32 @@ export class SpotifyWidgetPlugin implements WidgetPlugin {
       return canvas;
     };
 
+    const overflows = lines.map((l) => Math.max(0, measureText(l.text) - windowWidth));
+    const scrolls = overflows.some((o) => o > 0);
+
     if (spinning) {
-      const overflows = lines.map((l) => Math.max(0, measureText(l.text) - windowWidth));
-      return Array.from({ length: SPIN_FRAMES }, (_, k) => ({
-        canvas: draw(
-          overflows.map((o) => Math.round(o * spinProgress(k))),
-          (2 * Math.PI * k) / SPIN_FRAMES,
-        ),
-        durationSec: SPIN_STEP_SEC,
-      }));
+      const frames = scrolls ? SPIN_FRAMES_PER_REV * 2 : SPIN_FRAMES_PER_REV;
+      return {
+        loop: true,
+        pages: Array.from({ length: frames }, (_, k) => ({
+          canvas: draw(
+            overflows.map((o) => Math.round(o * spinProgress(k, frames))),
+            (2 * Math.PI * k) / SPIN_FRAMES_PER_REV,
+          ),
+          durationSec: SPIN_STEP_SEC,
+        })),
+      };
     }
 
-    // Text that doesn't fit scrolls into view; text that fits stays put.
-    const scroll = scrollOffsets(lines.map((l) => measureText(l.text) - windowWidth));
+    // Text that doesn't fit scrolls into view, then starts over; text that fits stays put.
+    const scroll = scrollOffsets(overflows);
     if (scroll.length === 0) return [draw([0, 0])];
-    return scroll.map((offsets, i) => ({
-      canvas: draw(offsets),
-      durationSec: i === 0 ? SCROLL_START_HOLD_SEC : i === scroll.length - 1 ? SCROLL_END_HOLD_SEC : SCROLL_STEP_SEC,
-    }));
+    return {
+      loop: true,
+      pages: scroll.map((offsets, i) => ({
+        canvas: draw(offsets),
+        durationSec: i === 0 ? SCROLL_START_HOLD_SEC : i === scroll.length - 1 ? SCROLL_END_HOLD_SEC : SCROLL_STEP_SEC,
+      })),
+    };
   }
 }
