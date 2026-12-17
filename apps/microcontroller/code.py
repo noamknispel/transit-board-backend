@@ -401,6 +401,11 @@ while True:
 
     if poll_due:
         poll_started = time.monotonic()
+        # The last download's clips are owned by the player now; drop this
+        # reference so the old and new payloads are never in RAM together.
+        result = None
+        new_clips = None
+        gc.collect()
         result = fetch_display(etag)
         # The frame on screen stays up while we download, so the clocks pause
         # (otherwise a slow poll swallows the pause on a frame).
@@ -430,6 +435,8 @@ while True:
                 if settings["brightness"] is not None:
                     display.brightness = settings["brightness"] / 100
                 player.load(new_clips, time.monotonic())
+                result = None
+                new_clips = None
                 gc.collect()
                 print("Free memory:", gc.mem_free(), "bytes")
 
