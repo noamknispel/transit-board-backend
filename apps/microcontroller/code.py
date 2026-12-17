@@ -256,13 +256,17 @@ def reconnect_wifi():
     """Reconnect WiFi and refresh HTTP session after transport failures."""
     global reconnect_failures
     print("Reconnecting WiFi...")
-    set_status("Reconnect")
+    # A blip shouldn't blank the panel: with a picture up, keep it and only
+    # show status text when there is nothing else to look at.
+    if not player.drawn:
+        set_status("Reconnect")
     for attempt in range(2):
         try:
             esp.connect_AP(SSID, PASSWORD)
             init_http_session()
             print("Reconnected. IP:", esp.ip_address)
-            set_status("Connected")
+            if not player.drawn:
+                set_status("Connected")
             reconnect_failures = 0
             time.sleep(0.5)
             return True
