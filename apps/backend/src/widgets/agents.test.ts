@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { AgentsWidgetPlugin, blobColor, formatAge } from "./agents.js";
+import { Canvas } from "../render/canvas.js";
+import { pagesOf } from "./base.js";
+import { AgentsWidgetPlugin, beats, blobColor, formatAge } from "./agents.js";
 import { AgentRegistry, FORGET_MS, IDLE_FORGET_MS, DONE_MS, WORKING_STALE_MS, parseHookEvent } from "../services/agents.js";
 
 const hook = (hook_event_name: string, session_id = "s1", cwd = "/Users/me/Projects/transit-board") => ({ hook_event_name, session_id, cwd });
@@ -110,11 +112,60 @@ describe("agents widget", () => {
     expect(plugin.render({ showWhen: "always", layout: "detail", sessions: many, now: 0 }, { width: 128, height: 32 })).toHaveLength(6);
   });
 
+  describe("animation", () => {
+    const ctx = { width: 128, height: 32, durationSec: 5 };
+    const states = ["attention", "working", "idle", "done"] as const;
+
+    test("every state's steps add up to the page time", () => {
+      for (const state of states) {
+        for (const total of [0.3, 1, 5, 7.7]) {
+          const sum = beats(state, total).reduce((n, b) => n + b.sec, 0);
+          expect(sum).toBeCloseTo(Math.max(0.2, total), 5);
+        }
+      }
+    });
+
+    test("without a time on screen, pages stay static", () => {
+      const some = Array.from({ length: 2 }, (_, i) => session(`s${i}`, "working"));
+      const pages = pagesOf(plugin.render({ showWhen: "always", layout: "detail", sessions: some, now: 0 }, { width: 128, height: 32 }));
+      expect(pages).toHaveLength(2);
+      expect(pages.every((p) => p instanceof Canvas)).toBe(true);
+    });
+
+    test("each session animates for the widget's time and the faces change", () => {
+      for (const state of states) {
+        const pages = pagesOf(plugin.render({ showWhen: "always", layout: "detail", sessions: [session("a", state)], now: 0 }, ctx)) as { canvas: Canvas; durationSec: number }[];
+        expect(pages.length).toBeGreaterThan(1);
+        expect(pages.reduce((n, p) => n + p.durationSec, 0)).toBeCloseTo(5, 5);
+        const distinct = new Set(pages.map((p) => Buffer.from(p.canvas.data).toString("base64")));
+        expect(distinct.size).toBeGreaterThan(1);
+      }
+    });
+
+    test("several sessions each get the full time, one after another", () => {
+      const some = [session("a", "working"), session("b", "attention")];
+      const pages = pagesOf(plugin.render({ showWhen: "always", layout: "detail", sessions: some, now: 0 }, ctx)) as { durationSec: number }[];
+      expect(pages.reduce((n, p) => n + p.durationSec, 0)).toBeCloseTo(10, 5);
+    });
+
+    test("an attention blob flashes its exclamation mark", () => {
+      const pages = pagesOf(plugin.render({ showWhen: "always", layout: "detail", sessions: [session("a", "attention")], now: 0 }, ctx)) as { canvas: Canvas }[];
+      const bang = (c: Canvas) => c.getPixel(28, 6).some(Boolean);
+      expect(bang(pages[0]!.canvas)).toBe(true);
+      expect(bang(pages[1]!.canvas)).toBe(false);
+    });
+
+    test("grid pages animate too", () => {
+      const pages = pagesOf(plugin.render({ showWhen: "always", layout: "grid", sessions: [session("a", "working")] }, ctx));
+      expect(pages.length).toBeGreaterThan(1);
+    });
+  });
+
   test("formats how long a state has lasted", () => {
-    expect(formatAge(40_000)).toBe("40s");
+    expect(formatAge(40_000)).toBe("<1m");
     expect(formatAge(5 * 60_000)).toBe("5m");
     expect(formatAge(2 * 3600_000 + 5000)).toBe("2h");
-    expect(formatAge(-5)).toBe("0s");
+    expect(formatAge(-5)).toBe("<1m");
   });
 
   test("always renders a page, even with no sessions", () => {

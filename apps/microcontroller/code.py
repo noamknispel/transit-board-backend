@@ -2,7 +2,8 @@
 # Two chained 64x32 RGB matrices (128x32 total)
 #
 # The backend renders every widget into pixels; this firmware just polls one
-# endpoint, keeps the returned frames in RAM, and rotates through them.
+# endpoint, keeps the returned clips (one per widget, as delta-coded frames) in
+# RAM, and plays them in turn, looping the ones that animate.
 #
 #   GET /devices/<id>/display   (If-None-Match -> 304 when nothing changed)
 #
@@ -30,19 +31,20 @@ import adafruit_requests
 import adafruit_connection_manager
 from adafruit_display_text import label
 
-from display_protocol import read_display, ProtocolError
+from display_protocol import read_display, Player, ProtocolError
 
 try:
     import bitmaptools
 
-    def blit(bitmap, pixels):
-        bitmaptools.arrayblit(bitmap, pixels)
+    def put(x, y, w, h, data):
+        """Copy w*h palette indices onto the frame bitmap at (x, y)."""
+        bitmaptools.arrayblit(frame_bitmap, data, x, y, x + w, y + h)
 except ImportError:
-    def blit(bitmap, pixels):
+    def put(x, y, w, h, data):
         i = 0
-        for y in range(HEIGHT):
-            for x in range(WIDTH):
-                bitmap[x, y] = pixels[i]
+        for yy in range(y, y + h):
+            for xx in range(x, x + w):
+                frame_bitmap[xx, yy] = data[i]
                 i += 1
 
 # ---------------------------------------------------------------------------
@@ -60,6 +62,11 @@ MAX_FAILURES = 3
 # Consecutive failed WiFi reconnects (each already resets the ESP32) before
 # rebooting the whole board.
 MAX_RECONNECT_FAILURES = 5
+# A download blocks the main loop for a few seconds, which would freeze a scrolling
+# animation mid-way. Frames shorter than this are animation steps, so a due poll
+# waits for a longer (held) frame, but never more than POLL_MAX_DEFER seconds.
+ANIMATION_FRAME_SEC = 1.0
+POLL_MAX_DEFER = 8
 
 # Display dimensions (must match the backend's DISPLAY_WIDTH/HEIGHT)
 WIDTH = 128
@@ -129,6 +136,11 @@ frame_palette = displayio.Palette(256)
 frame_grid = displayio.TileGrid(frame_bitmap, pixel_shader=frame_palette)
 frame_grid.hidden = True
 
+# One reusable buffer for unpacking run-length packed frames. Claimed up front,
+# while the heap is still in one piece: a fresh 4 KB block per frame is what
+# used to run the board out of memory on longer animations.
+scratch = bytearray(WIDTH * HEIGHT)
+
 status_label = label.Label(
     terminalio.FONT,
     text="",
@@ -147,21 +159,35 @@ def set_status(msg):
     """Show a short device-side message (connecting, errors) instead of a frame."""
     print("Status:", msg)
     frame_grid.hidden = True
+    player.hide()
     status_label.text = msg[:18]
 
 
-def show_frame(frame):
-    """Copy a decoded frame into the bitmap and push it to the matrix."""
-    _duration, palette, pixels = frame
-    display.auto_refresh = False  # update palette + pixels as one visible change
-    for i in range(len(palette) // 3):
-        j = i * 3
-        frame_palette[i] = (palette[j] << 16) | (palette[j + 1] << 8) | palette[j + 2]
-    blit(frame_bitmap, pixels)
-    status_label.text = ""
-    frame_grid.hidden = False
-    display.refresh()
-    display.auto_refresh = True
+# ---------------------------------------------------------------------------
+# Clip player (the logic lives in display_protocol.Player so it can be tested)
+# ---------------------------------------------------------------------------
+class Panel:
+    """What the Player draws on: the frame bitmap, its palette and the matrix."""
+
+    def begin(self):
+        display.auto_refresh = False  # one visible change per batch
+
+    def set_palette(self, palette):
+        for i in range(len(palette) // 3):
+            j = i * 3
+            frame_palette[i] = (palette[j] << 16) | (palette[j + 1] << 8) | palette[j + 2]
+
+    def put(self, x, y, w, h, data):
+        put(x, y, w, h, data)
+
+    def commit(self):
+        status_label.text = ""
+        frame_grid.hidden = False
+        display.refresh()
+        display.auto_refresh = True
+
+
+player = Player(Panel(), WIDTH, HEIGHT, scratch)
 
 
 # ---------------------------------------------------------------------------
@@ -230,13 +256,17 @@ def reconnect_wifi():
     """Reconnect WiFi and refresh HTTP session after transport failures."""
     global reconnect_failures
     print("Reconnecting WiFi...")
-    set_status("Reconnect")
+    # A blip shouldn't blank the panel: with a picture up, keep it and only
+    # show status text when there is nothing else to look at.
+    if not player.drawn:
+        set_status("Reconnect")
     for attempt in range(2):
         try:
             esp.connect_AP(SSID, PASSWORD)
             init_http_session()
             print("Reconnected. IP:", esp.ip_address)
-            set_status("Connected")
+            if not player.drawn:
+                set_status("Connected")
             reconnect_failures = 0
             time.sleep(0.5)
             return True
@@ -282,10 +312,9 @@ def fetch_display(etag):
     """
     Ask the backend for the current display.
 
-    Returns NOT_MODIFIED on a 304, (settings, frames, etag) on a new payload,
+    Returns NOT_MODIFIED on a 304, (settings, clips, etag) on a new payload,
     or None on any error.
     """
-    global frames
     url = BACKEND_URL + "/devices/" + DEVICE_ID + "/display"
     request_headers = {"If-None-Match": etag} if etag else {}
 
@@ -305,17 +334,17 @@ def fetch_display(etag):
 
             new_etag = response.headers.get("etag")
 
-            # What's on screen lives in frame_bitmap, so the old frame list is
-            # no longer needed. Free it before buffering the new one.
-            frames = []
+            # What's on screen lives in frame_bitmap, so the old clips are
+            # no longer needed. Free them before storing the new ones.
+            player.clear()
             gc.collect()
             # If this attempt fails, the retry must be a full download rather
             # than a 304 that leaves us with nothing to rotate.
             request_headers = {}
 
-            settings, new_frames = read_display(response.iter_content(chunk_size=1024))
-            print("Received {} frames".format(len(new_frames)))
-            return settings, new_frames, new_etag
+            settings, new_clips = read_display(response.iter_content(chunk_size=1024))
+            print("Received {} clips".format(len(new_clips)))
+            return settings, new_clips, new_etag
         except ProtocolError as e:
             # Server spoke something we don't understand; retrying won't help.
             print("Protocol error:", e)
@@ -353,21 +382,38 @@ def fetch_display(etag):
 set_status("Loading...")
 print("Starting main loop")
 
-frames = []            # list of (duration_sec, palette_bytes, pixels)
-frame_index = 0
 etag = None
 poll_interval = POLL_INTERVAL
 failures = 0
 
 last_poll = None       # None forces an immediate poll on the first iteration
-last_rotation = time.monotonic()
 
 while True:
     now = time.monotonic()
 
     # --- Poll backend ---
-    if last_poll is None or (now - last_poll) >= poll_interval:
+    poll_due = last_poll is None or (now - last_poll) >= poll_interval
+    held = player.frame_seconds()
+    if (
+        poll_due
+        and last_poll is not None
+        and held is not None
+        and held < ANIMATION_FRAME_SEC
+        and (now - last_poll) < poll_interval + POLL_MAX_DEFER
+    ):
+        poll_due = False  # mid-animation: wait for a held frame
+
+    if poll_due:
+        poll_started = time.monotonic()
+        # The last download's clips are owned by the player now; drop this
+        # reference so the old and new payloads are never in RAM together.
+        result = None
+        new_clips = None
+        gc.collect()
         result = fetch_display(etag)
+        # The frame on screen stays up while we download, so the clocks pause
+        # (otherwise a slow poll swallows the pause on a frame).
+        player.pause(time.monotonic() - poll_started)
 
         if result is NOT_MODIFIED:
             failures = 0
@@ -376,44 +422,36 @@ while True:
             failures += 1
             if failures >= MAX_FAILURES:
                 # Don't leave stale arrival times on the wall.
-                frames = []
+                player.clear()
                 set_status("No data")
         else:
-            settings, new_frames, new_etag = result
+            settings, new_clips, new_etag = result
             failures = 0
 
             if settings["width"] != WIDTH or settings["height"] != HEIGHT:
-                frames = []
+                player.clear()
                 etag = None
                 set_status("Size mismatch")
             else:
-                had_frames = len(frames) > 0 or not frame_grid.hidden
-                frames = new_frames
                 etag = new_etag
-
                 if settings["poll_after"] > 0:
                     poll_interval = settings["poll_after"]
                 if settings["brightness"] is not None:
                     display.brightness = settings["brightness"] / 100
-
-                if frames:
-                    # Keep the current position so a data refresh doesn't
-                    # restart the rotation; only a first load starts the timer.
-                    frame_index = frame_index % len(frames)
-                    show_frame(frames[frame_index])
-                    if not had_frames:
-                        last_rotation = time.monotonic()
+                player.load(new_clips, time.monotonic())
+                result = None
+                new_clips = None
+                gc.collect()
+                print("Free memory:", gc.mem_free(), "bytes")
 
         # A reconnect may have replaced the picture with status text.
-        if frames and frame_grid.hidden:
-            show_frame(frames[frame_index])
+        player.redraw()
 
-        last_poll = time.monotonic()
+        # Poll every poll_interval seconds start to start, not start to finish.
+        last_poll = poll_started
+        now = time.monotonic()
 
-    # --- Frame rotation ---
-    if len(frames) > 1 and (now - last_rotation) >= frames[frame_index][0]:
-        frame_index = (frame_index + 1) % len(frames)
-        show_frame(frames[frame_index])
-        last_rotation = time.monotonic()
+    # --- Play: next frame or clip when due ---
+    player.step(now)
 
-    time.sleep(0.1)
+    time.sleep(0.05)

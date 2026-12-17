@@ -76,7 +76,9 @@ export function WidgetCard({ widget, onEdit, onDelete, onToggleEnabled, onUpdate
       case 'agents':
         return `Claude agents · shown ${AGENTS_SHOW_LABEL[widget.config.showWhen ?? 'attention']}`;
       case 'pixelart':
-        return `Pixel art · ${widget.config.width}×${widget.config.height}`;
+        return widget.config.frames && widget.config.frames.length > 1
+          ? `Animated pixel art · ${widget.config.frames.length} frames`
+          : `Pixel art · ${widget.config.width}×${widget.config.height}`;
       default:
         return 'Unknown widget';
     }

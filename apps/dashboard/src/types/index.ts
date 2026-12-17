@@ -112,10 +112,39 @@ export interface SpotifyWidget extends BaseWidget {
     progressPosition?: 'top' | 'bottom';
     /** How album art is drawn: chunky blocks (default) or every pixel */
     artStyle?: 'pixel' | 'detail';
+    /** Square album art (default) or a spinning CD */
+    artShape?: 'square' | 'cd';
     /** Blocks across the art in the pixel style: 4, 8 or 16; unset uses the backend default */
     artBlocks?: 4 | 8 | 16;
   };
 }
+
+export interface ArtFrame {
+  /** base64 of width*height palette indices */
+  pixels: string;
+  delayMs: number;
+}
+
+/** A GIF converted by the backend, ready to be a Pixel Art widget's config. */
+export interface GifArt {
+  width: number;
+  height: number;
+  background: string;
+  palette: string[];
+  frames: ArtFrame[];
+  loop: boolean;
+}
+
+export interface GifImportResult {
+  config: GifArt;
+  /** What was reduced to fit the board, in plain words */
+  warnings: string[];
+  /** Size of the clip on the wire */
+  bytes: number;
+  seconds: number;
+}
+
+export type GifFit = 'contain' | 'cover' | 'stretch';
 
 export interface PixelArtWidget extends BaseWidget {
   type: 'pixelart';
@@ -124,10 +153,14 @@ export interface PixelArtWidget extends BaseWidget {
     height: number;
     /** Color around art smaller than the board; same as palette[0] */
     background?: string;
-    /** "#RRGGBB" colors, at most 64 */
+    /** "#RRGGBB" colors, at most 256 */
     palette: string[];
     /** base64 of width*height bytes: palette index per pixel, row-major from the top-left */
-    pixels: string;
+    pixels?: string;
+    /** An animation (imported GIF) instead of `pixels`: frames share the palette and size */
+    frames?: ArtFrame[];
+    /** Whether an animation repeats for as long as the widget is on screen; defaults to true */
+    loop?: boolean;
   };
 }
 

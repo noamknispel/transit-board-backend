@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
-import type { CreateWidgetRequest, SpotifyStatus, Subscription, UpdateWidgetRequest, Widget, WidgetConfig, TimeWindow, WidgetType } from '../types';
+import type { CreateWidgetRequest, SpotifyStatus, Subscription, UpdateWidgetRequest, Widget, WidgetConfig, TimeWindow, WidgetType, GifArt } from '../types';
 import { browserTimezone, describeSchedule, toLocalInput } from '../schedule';
 import { TimeWindowFields } from './TimeWindowFields';
 import { PixelEditor, type ArtState } from './PixelEditor';
+import { GifImporter } from './GifImporter';
 import { MAX_ART_HEIGHT, MAX_ART_WIDTH, decodePixels, encodePixels, resizePixels } from '../pixelart';
 
 
@@ -93,6 +94,8 @@ export function AddWidgetModal({
   const [spotifyProgressPosition, setSpotifyProgressPosition] = useState<'top' | 'bottom'>('top');
   // 'detail', or 'pixel-<blocks across>'
   const [spotifyArt, setSpotifyArt] = useState('pixel-8');
+  const [gif, setGif] = useState<GifArt | null>(null);
+  const [spotifyShape, setSpotifyShape] = useState<'square' | 'cd'>('square');
   // null until loaded (or if the status request failed)
   const [spotifyStatus, setSpotifyStatus] = useState<SpotifyStatus | null>(null);
 
@@ -195,6 +198,7 @@ export function AddWidgetModal({
           setSpotifyColor(typeof config.color === 'string' ? config.color : '#FFFFFF');
           setSpotifyShowProgress(typeof config.showProgress === 'boolean' ? config.showProgress : true);
           setSpotifyProgressPosition(config.progressPosition === 'bottom' ? 'bottom' : 'top');
+          setSpotifyShape(config.artShape === 'cd' ? 'cd' : 'square');
           setSpotifyArt(config.artStyle === 'detail' ? 'detail' : `pixel-${[4, 16].includes(config.artBlocks) ? config.artBlocks : 8}`);
           break;
         case 'agents':
@@ -206,6 +210,12 @@ export function AddWidgetModal({
           const height = Number.isInteger(config.height) ? config.height : 32;
           const palette: string[] = Array.isArray(config.palette) && config.palette.length > 0 ? config.palette : ['#000000'];
           setArt({ width, height, palette, pixels: decodePixels(String(config.pixels ?? ''), width * height) });
+          // An animated widget keeps its frames; the drawing grid is only for still pictures
+          setGif(
+            Array.isArray(config.frames) && config.frames.length > 0
+              ? { width, height, background: typeof config.background === 'string' ? config.background : palette[0]!, palette, frames: config.frames, loop: config.loop !== false }
+              : null,
+          );
           break;
         }
         case 'countdown':
@@ -231,7 +241,9 @@ export function AddWidgetModal({
       setSpotifyShowProgress(true);
       setSpotifyProgressPosition('top');
       setSpotifyArt('pixel-8');
+      setSpotifyShape('square');
       setArt(blankArt());
+      setGif(null);
       setAgentsShowWhen('attention');
       setAgentsLayout('detail');
       setMessageText('');
@@ -385,10 +397,11 @@ export function AddWidgetModal({
         // Transit widget always uses all subscriptions configured for the device.
         return { showOriginInitials };
       case 'spotify':
-        return { color: spotifyColor, showProgress: spotifyShowProgress, progressPosition: spotifyProgressPosition, ...spotifyArtConfig() };
+        return { color: spotifyColor, showProgress: spotifyShowProgress, progressPosition: spotifyProgressPosition, artShape: spotifyShape, ...spotifyArtConfig() };
       case 'agents':
         return { showWhen: agentsShowWhen, layout: agentsLayout };
       case 'pixelart':
+        if (gif) return { width: gif.width, height: gif.height, background: gif.background, palette: gif.palette, frames: gif.frames, loop: gif.loop };
         return {
           width: art.width,
           height: art.height,
@@ -542,10 +555,14 @@ export function AddWidgetModal({
                   <textarea
                     value={messageText}
                     onChange={(e) => setMessageText(e.target.value)}
-                    className="tb-input mb-4 min-h-[96px]"
+                    className="tb-input mb-1 min-h-[96px]"
                     placeholder="Enter your message..."
+                    maxLength={200}
                     required
                   />
+                  <p className="mb-4 text-xs text-ops-300">
+                    The board fits about 20 characters. Longer text scrolls when scrolling is on, up to 200 characters.
+                  </p>
                   <label className="tb-label">Text Color</label>
                   <div className="mb-4 flex gap-2">
                     <input
@@ -621,6 +638,8 @@ export function AddWidgetModal({
 
               {widgetType === 'pixelart' && (
                 <>
+                  <GifImporter value={gif} onChange={setGif} />
+                  {!gif && (<>
                   <div className="mb-4 flex flex-wrap items-end gap-3">
                     {([['Width', 'width', MAX_ART_WIDTH], ['Height', 'height', MAX_ART_HEIGHT]] as const).map(([label, key, max]) => (
                       <div key={key}>
@@ -642,6 +661,7 @@ export function AddWidgetModal({
                     <p className="pb-2 text-xs text-ops-300">Board is 128×32. Smaller art is centered on the first palette color.</p>
                   </div>
                   <PixelEditor value={art} onChange={setArt} />
+                  </>)}
                 </>
               )}
 
@@ -676,6 +696,21 @@ export function AddWidgetModal({
                     <option value="pixel-4">Pixel 4×4 (chunkiest)</option>
                     <option value="detail">Detail (every pixel)</option>
                   </select>
+                  <label className="tb-label">Album Art Shape</label>
+                  <select
+                    value={spotifyShape}
+                    onChange={(e) => setSpotifyShape(e.target.value === 'cd' ? 'cd' : 'square')}
+                    className="tb-input mb-1"
+                  >
+                    <option value="square">Square</option>
+                    <option value="cd">Spinning CD</option>
+                  </select>
+                  {spotifyShape === 'cd' && (
+                    <p className="mb-4 text-xs text-gray-500">
+                      Animated: uses 8 of the board&apos;s frames, and the widget shows for about 2.4 seconds per turn of the rotation.
+                    </p>
+                  )}
+                  {spotifyShape !== 'cd' && <div className="mb-4" />}
                   <label className="tb-label">Title Color</label>
                   <div className="mb-4 flex gap-2">
                     <input
@@ -1069,8 +1104,18 @@ export function AddWidgetModal({
               )}
               {widgetType === 'pixelart' && (
                 <div className="rounded-lg border border-ops-700 bg-ops-950/65 p-3">
-                  <p><strong>Size:</strong> {art.width}×{art.height}</p>
-                  <p><strong>Colors:</strong> {new Set(art.pixels).size} used of {art.palette.length}</p>
+                  {gif ? (
+                    <>
+                      <p><strong>Animation:</strong> {gif.frames.length} frames, {gif.width}×{gif.height}</p>
+                      <p><strong>Colors:</strong> {gif.palette.length}</p>
+                      <p><strong>Repeats:</strong> {gif.loop ? 'For as long as it is shown' : 'Plays once'}</p>
+                    </>
+                  ) : (
+                    <>
+                      <p><strong>Size:</strong> {art.width}×{art.height}</p>
+                      <p><strong>Colors:</strong> {new Set(art.pixels).size} used of {art.palette.length}</p>
+                    </>
+                  )}
                 </div>
               )}
               {widgetType === 'spotify' && (
