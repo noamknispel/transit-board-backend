@@ -31,7 +31,7 @@ const COLOR_BALANCE = (() => {
 const POLL_AFTER_SEC = Number(process.env.DISPLAY_POLL_SECONDS || "10");
 // Clips are kept in the board's RAM as sent (a few hundred bytes per animation
 // frame), so the budget is in bytes rather than frames.
-const MAX_BODY_BYTES = Number(process.env.DISPLAY_MAX_BYTES || "40000");
+const MAX_BODY_BYTES = Number(process.env.DISPLAY_MAX_BYTES || "30000");
 const DEFAULT_DURATION_SEC = 5;
 // Collapses bursts (device + dashboard preview) into one render.
 const CACHE_TTL_MS = Number(process.env.DISPLAY_CACHE_MS || "2000");
