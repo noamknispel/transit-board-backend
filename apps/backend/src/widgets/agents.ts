@@ -100,7 +100,7 @@ export function drawBlob(canvas: Canvas, x: number, y: number, base: RGB, state:
       rect(3, 4, 2, 3, WHITE);
       rect(7, 4, 2, 3, WHITE);
       rect(phase === 1 ? 3 : 4, 5, 1, 2, INK);
-      rect(7, 5, 1, 2, INK);
+      rect(phase === 1 ? 8 : 7, 5, 1, 2, INK); // both pupils glance the same way
       rect(5, 8, 2, 2, INK);
       break;
   }
