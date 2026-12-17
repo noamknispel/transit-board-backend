@@ -52,10 +52,14 @@ export function blobColor(sessionId: string): RGB {
 
 const dim = (c: RGB, f: number): RGB => [Math.round(c[0] * f), Math.round(c[1] * f), Math.round(c[2] * f)];
 
-/** "40s", "5m", "2h": how long a session has been in its state. */
+/**
+ * "<1m", "5m", "2h": how long a session has been in its state. Never counts
+ * seconds: a label that changes every poll would make the board re-download the
+ * whole display each time instead of getting a 304.
+ */
 export function formatAge(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec}s`;
+  if (sec < 60) return "<1m";
   if (sec < 3600) return `${Math.floor(sec / 60)}m`;
   return `${Math.floor(sec / 3600)}h`;
 }

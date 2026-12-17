@@ -162,10 +162,10 @@ describe("agents widget", () => {
   });
 
   test("formats how long a state has lasted", () => {
-    expect(formatAge(40_000)).toBe("40s");
+    expect(formatAge(40_000)).toBe("<1m");
     expect(formatAge(5 * 60_000)).toBe("5m");
     expect(formatAge(2 * 3600_000 + 5000)).toBe("2h");
-    expect(formatAge(-5)).toBe("0s");
+    expect(formatAge(-5)).toBe("<1m");
   });
 
   test("always renders a page, even with no sessions", () => {
